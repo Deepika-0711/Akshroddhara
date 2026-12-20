@@ -1,0 +1,60 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+  
+  html {
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  body {
+    background-color: #FAF7F2;
+    background-image: radial-gradient(rgba(197, 160, 89, 0.08) 1px, transparent 0);
+    background-size: 28px 28px;
+    background-position: -19px -19px;
+  }
+}
+
+/* Custom subtle parchment and manuscript accents */
+.manuscript-border {
+  border: 1px solid rgba(197, 160, 89, 0.35);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.7) inset, 0 4px 16px -2px rgba(20, 52, 38, 0.04);
+}
+
+.kannada-heading {
+  font-family: 'Noto Serif Kannada', Georgia, serif;
+  line-height: 1.35;
+}
+
+.kannada-body {
+  font-family: 'Anek Kannada', 'Plus Jakarta Sans', sans-serif;
+  line-height: 1.6;
+}
+
+/* Glassmorphism restrained for preservation lab feel */
+.glass-panel {
+  background: rgba(253, 252, 249, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(223, 211, 195, 0.6);
+}
+
+/* Custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #FAF7F2;
+}
+::-webkit-scrollbar-thumb {
+  background: #DFD3C3;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #C5A059;
+}
