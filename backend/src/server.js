@@ -72,7 +72,8 @@ app.use((req, res) => {
       'GET /api/documents/status',
       'POST /api/documents/upload',
       'POST /api/documents/enhance',
-      'POST /api/documents/extract-text'
+      'POST /api/documents/extract-text',
+      'POST /api/documents/recover-text'
     ]
   });
 });

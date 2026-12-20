@@ -25,11 +25,24 @@ export function errorHandler(err, req, res, next) {
   }
 
   if (err.isCustomUserError) {
-    return res.status(err.statusCode || 400).json({
+    const payload = {
       success: false,
       error: err.name || 'Validation Error',
       message: err.message,
       code: err.code || 'USER_VALIDATION_ERROR'
+    };
+    if (err.setupGuide) {
+      payload.setupGuide = err.setupGuide;
+    }
+    return res.status(err.statusCode || 400).json(payload);
+  }
+
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({
+      success: false,
+      error: 'Invalid JSON',
+      message: 'Request body contains malformed JSON.',
+      code: 'INVALID_JSON'
     });
   }
 

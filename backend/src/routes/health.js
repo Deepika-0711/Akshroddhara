@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { isGeminiConfigured } from '../config/env.js';
 import { verifyKannadaLanguageData } from '../services/ocrService.js';
 
 const router = Router();
@@ -21,7 +22,8 @@ router.get('/health', (req, res) => {
       metadataInspection: 'active',
       imageEnhancement: 'active',
       kannadaOCR: verifyKannadaLanguageData().available ? 'active' : 'unavailable',
-      uncertainGlyphReview: 'scheduled_phase_3'
+      aiTextRecovery: isGeminiConfigured() ? 'active' : 'unconfigured',
+      uncertainGlyphReview: isGeminiConfigured() ? 'active' : 'unconfigured'
     }
   });
 });

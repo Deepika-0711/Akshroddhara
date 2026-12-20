@@ -1,10 +1,61 @@
 import { Router } from 'express';
-import { config } from '../config/env.js';
+import { config, isGeminiConfigured } from '../config/env.js';
 import { uploadMiddleware } from '../middleware/upload.js';
 import { enhanceDocument } from '../services/imageEnhancer.js';
 import { extractKannadaText, verifyKannadaLanguageData } from '../services/ocrService.js';
+import {
+  generateRecoverySuggestions,
+  validateRecoveryInput
+} from '../services/recoveryService.js';
 
 const router = Router();
+
+function optionalMultipartUpload(req, res, next) {
+  if (req.is('multipart/form-data')) {
+    return uploadMiddleware.single('document')(req, res, next);
+  }
+  return next();
+}
+
+function parseLowConfidenceWords(rawValue) {
+  if (rawValue === undefined || rawValue === null) {
+    return [];
+  }
+  if (Array.isArray(rawValue)) {
+    return rawValue;
+  }
+  if (typeof rawValue === 'string') {
+    const trimmed = rawValue.trim();
+    if (!trimmed) {
+      return [];
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!Array.isArray(parsed)) {
+        const err = new Error('lowConfidenceWords must be a JSON array.');
+        err.isCustomUserError = true;
+        err.statusCode = 400;
+        err.code = 'INVALID_LOW_CONFIDENCE_WORDS';
+        throw err;
+      }
+      return parsed;
+    } catch (parseErr) {
+      if (parseErr.isCustomUserError) {
+        throw parseErr;
+      }
+      const err = new Error('lowConfidenceWords contains invalid JSON.');
+      err.isCustomUserError = true;
+      err.statusCode = 400;
+      err.code = 'INVALID_LOW_CONFIDENCE_WORDS';
+      throw err;
+    }
+  }
+  const err = new Error('lowConfidenceWords must be an array of { text, confidence } items.');
+  err.isCustomUserError = true;
+  err.statusCode = 400;
+  err.code = 'INVALID_LOW_CONFIDENCE_WORDS';
+  throw err;
+}
 
 /**
  * GET /api/documents/status
@@ -34,8 +85,11 @@ router.get('/documents/status', (req, res) => {
         description: 'Kannada optical character recognition with Unicode output and genuine per-word/line confidence metrics.'
       },
       characterReconstruction: {
-        status: 'scheduled_phase_3',
-        description: 'Contextual AI-assisted glyph reconstruction with strict provenance distinction.'
+        status: isGeminiConfigured() ? 'active' : 'unconfigured',
+        engine: 'Google Gemini (@google/genai)',
+        model: config.geminiModel,
+        supportsMultimodalImage: true,
+        description: 'AI-assisted, unverified Kannada text recovery hypotheses with strict provenance separation.'
       }
     }
   });
@@ -160,6 +214,35 @@ router.post('/documents/extract-text', uploadMiddleware.single('document'), asyn
       lines: ocrResult.lines,
       words: ocrResult.words
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/documents/recover-text
+ * Generates strictly unverified AI-assisted Kannada recovery hypotheses.
+ * Supports application/json (text-only) and multipart/form-data (optional document image).
+ */
+router.post('/documents/recover-text', optionalMultipartUpload, async (req, res, next) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const lowConfidenceWords = parseLowConfidenceWords(body.lowConfidenceWords);
+
+    const validatedInput = validateRecoveryInput({
+      selectedText: body.selectedText,
+      context: body.context,
+      damageNote: body.damageNote,
+      lowConfidenceWords,
+      sourceType: body.sourceType
+    });
+
+    const recoveryResult = await generateRecoverySuggestions({
+      ...validatedInput,
+      imageBuffer: req.file?.buffer
+    });
+
+    res.status(200).json(recoveryResult);
   } catch (err) {
     next(err);
   }
