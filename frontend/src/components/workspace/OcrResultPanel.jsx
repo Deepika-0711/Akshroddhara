@@ -1,14 +1,18 @@
 import React, { useState } from 'react';
-import { FileText, Copy, Check, RotateCcw, AlertTriangle, Gauge } from 'lucide-react';
+import { FileText, Copy, Check, RotateCcw, AlertTriangle, Gauge, Sparkles } from 'lucide-react';
 
 export default function OcrResultPanel({
   ocrResult,
   editedText,
   onTextChange,
   onResetText,
-  onCopyError
+  onCopyError,
+  selectedRecoveryText = '',
+  onSelectUncertainWord,
+  onSelectTextForRecovery
 }) {
   const [copied, setCopied] = useState(false);
+  const [highlightedSelection, setHighlightedSelection] = useState(null);
 
   if (!ocrResult) return null;
 
@@ -29,6 +33,30 @@ export default function OcrResultPanel({
         onCopyError('Could not copy text to clipboard. Please select and copy manually.');
       }
     }
+  };
+
+  const handleTextareaSelect = (e) => {
+    const start = e.target.selectionStart;
+    const end = e.target.selectionEnd;
+    if (start !== end) {
+      const text = e.target.value.slice(start, end).trim();
+      if (text.length > 0) {
+        setHighlightedSelection({ text, start, end });
+        return;
+      }
+    }
+    setHighlightedSelection(null);
+  };
+
+  const handleSendHighlightedSelection = () => {
+    if (!highlightedSelection || !onSelectTextForRecovery) return;
+    onSelectTextForRecovery({
+      text: highlightedSelection.text,
+      selectionRange: {
+        start: highlightedSelection.start,
+        end: highlightedSelection.end
+      }
+    });
   };
 
   return (
@@ -121,22 +149,39 @@ export default function OcrResultPanel({
 
       {/* Editable Kannada Unicode Textarea */}
       <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <label htmlFor="ocr-editable-textarea" className="font-semibold text-charcoal-800">
             Kannada Unicode Output (UTF-8 — Editable)
           </label>
-          {isModified && (
-            <span className="text-[11px] font-medium text-gold-700">
-              Edited by scholar
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {highlightedSelection && onSelectTextForRecovery && (
+              <button
+                type="button"
+                id="send-selection-to-recovery-button"
+                onClick={handleSendHighlightedSelection}
+                className="px-2.5 py-1 rounded-lg bg-forest-50 hover:bg-forest-100 text-forest-900 border border-forest-200 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+              >
+                <Sparkles className="w-3 h-3 text-gold-600" />
+                <span>Recover Selection</span>
+              </button>
+            )}
+            {isModified && (
+              <span className="text-[11px] font-medium text-gold-700">
+                Edited by scholar
+              </span>
+            )}
+          </div>
         </div>
         <textarea
           id="ocr-editable-textarea"
           lang="kn"
           rows={8}
           value={editedText}
-          onChange={(e) => onTextChange(e.target.value)}
+          onChange={(e) => {
+            onTextChange(e.target.value);
+            setHighlightedSelection(null);
+          }}
+          onSelect={handleTextareaSelect}
           placeholder="No Kannada text was detected in this image."
           className="w-full rounded-2xl border border-parchment-300 bg-parchment-50 p-4 font-kannada text-base leading-relaxed text-charcoal-900 focus:outline-none focus:ring-2 focus:ring-forest-700"
         />
@@ -149,14 +194,14 @@ export default function OcrResultPanel({
             <span className="font-semibold text-forest-900">
               Raw OCR Confidence Map (Unmodified)
             </span>
-            <div className="flex items-center gap-3 text-[11px]">
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
               <span className="inline-flex items-center gap-1.5 text-emerald-800">
                 <span className="w-2.5 h-2.5 rounded-sm bg-emerald-100 border border-emerald-300" />
                 <span>Clear (≥{threshold}%)</span>
               </span>
               <span className="inline-flex items-center gap-1.5 text-amber-900">
                 <span className="w-2.5 h-2.5 rounded-sm bg-amber-100 border border-amber-400" />
-                <span>Review (&lt;{threshold}%)</span>
+                <span>Review (&lt;{threshold}%) — Click to recover</span>
               </span>
             </div>
           </div>
@@ -169,6 +214,32 @@ export default function OcrResultPanel({
                 {(line.words || []).map((word, wIdx) => {
                   const hasConf = typeof word.confidence === 'number';
                   const isLow = hasConf && word.confidence < threshold;
+                  const isSelected = selectedRecoveryText && selectedRecoveryText.trim() === word.text.trim();
+
+                  if (isLow && onSelectUncertainWord) {
+                    return (
+                      <button
+                        key={`${line.lineNumber}-${wIdx}`}
+                        type="button"
+                        onClick={() =>
+                          onSelectUncertainWord({
+                            text: word.text,
+                            confidence: word.confidence,
+                            lineNumber: line.lineNumber,
+                            lineText: line.text
+                          })
+                        }
+                        title={`Tesseract confidence: ${word.confidence}% — Click to select for AI recovery`}
+                        aria-label={`Select uncertain word ${word.text} (${word.confidence}% confidence) for AI recovery`}
+                        className={`px-1.5 py-0.5 rounded border text-amber-950 bg-amber-100/90 hover:bg-amber-200 border-amber-400 transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-forest-700 ${
+                          isSelected ? 'ring-2 ring-forest-700 border-forest-700' : ''
+                        }`}
+                      >
+                        {word.text}
+                      </button>
+                    );
+                  }
+
                   return (
                     <span
                       key={`${line.lineNumber}-${wIdx}`}

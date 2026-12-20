@@ -5,7 +5,19 @@ import ImagePreviewCard from '../components/workspace/ImagePreviewCard';
 import WorkspaceActions from '../components/workspace/WorkspaceActions';
 import SampleManuscriptPicker from '../components/workspace/SampleManuscriptPicker';
 import OcrResultPanel from '../components/workspace/OcrResultPanel';
-import { uploadDocumentFile, triggerEnhancement, triggerOcrExtraction } from '../services/api';
+import AiRecoveryPanel from '../components/workspace/AiRecoveryPanel';
+import {
+  uploadDocumentFile,
+  triggerEnhancement,
+  triggerOcrExtraction,
+  triggerTextRecovery
+} from '../services/api';
+import {
+  extractContextSnippet,
+  getLowConfidenceWords,
+  applyAcceptedSuggestion,
+  recordRejectedSuggestion
+} from '../services/recoveryState';
 
 export default function WorkspacePage({ onNavigateHome, onShowToast }) {
   const [selectedFile, setSelectedFile] = useState(null);
@@ -18,11 +30,28 @@ export default function WorkspacePage({ onNavigateHome, onShowToast }) {
   const [ocrSource, setOcrSource] = useState('enhanced');
   const [ocrResult, setOcrResult] = useState(null);
   const [editedOcrText, setEditedOcrText] = useState('');
+  const [recoveryTarget, setRecoveryTarget] = useState({
+    text: '',
+    context: '',
+    selectionRange: null,
+    confidence: null,
+    lineNumber: null
+  });
+  const [recoveryDamageNote, setRecoveryDamageNote] = useState('');
+  const [recoveryImageMode, setRecoveryImageMode] = useState('enhanced');
+  const [isRecovering, setIsRecovering] = useState(false);
+  const [recoveryError, setRecoveryError] = useState(null);
+  const [recoveryResult, setRecoveryResult] = useState(null);
+  const [acceptedSuggestions, setAcceptedSuggestions] = useState([]);
+  const [rejectedSuggestions, setRejectedSuggestions] = useState([]);
+  const [handledSuggestionKeys, setHandledSuggestionKeys] = useState(() => new Map());
   const [serverUploadStatus, setServerUploadStatus] = useState(null);
   const enhanceAbortRef = useRef(null);
   const enhanceRequestIdRef = useRef(0);
   const ocrAbortRef = useRef(null);
   const ocrRequestIdRef = useRef(0);
+  const recoveryAbortRef = useRef(null);
+  const recoveryRequestIdRef = useRef(0);
 
   const cancelPendingEnhancement = () => {
     enhanceRequestIdRef.current += 1;
@@ -40,11 +69,38 @@ export default function WorkspacePage({ onNavigateHome, onShowToast }) {
     }
   };
 
+  const cancelPendingRecovery = () => {
+    recoveryRequestIdRef.current += 1;
+    if (recoveryAbortRef.current) {
+      recoveryAbortRef.current.abort();
+      recoveryAbortRef.current = null;
+    }
+  };
+
+  const resetRecoveryState = () => {
+    cancelPendingRecovery();
+    setRecoveryTarget({
+      text: '',
+      context: '',
+      selectionRange: null,
+      confidence: null,
+      lineNumber: null
+    });
+    setRecoveryDamageNote('');
+    setIsRecovering(false);
+    setRecoveryError(null);
+    setRecoveryResult(null);
+    setAcceptedSuggestions([]);
+    setRejectedSuggestions([]);
+    setHandledSuggestionKeys(new Map());
+  };
+
   // Clean up object URLs and abort any pending processing on unmount
   useEffect(() => {
     return () => {
       cancelPendingEnhancement();
       cancelPendingOcr();
+      cancelPendingRecovery();
       if (previewUrl && previewUrl.startsWith('blob:')) {
         URL.revokeObjectURL(previewUrl);
       }
@@ -55,6 +111,7 @@ export default function WorkspacePage({ onNavigateHome, onShowToast }) {
   const handleFileSelected = async (file) => {
     cancelPendingEnhancement();
     cancelPendingOcr();
+    resetRecoveryState();
     if (previewUrl && previewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(previewUrl);
     }
@@ -95,6 +152,7 @@ export default function WorkspacePage({ onNavigateHome, onShowToast }) {
   const handleRemoveImage = () => {
     cancelPendingEnhancement();
     cancelPendingOcr();
+    resetRecoveryState();
     if (previewUrl && previewUrl.startsWith('blob:')) {
       URL.revokeObjectURL(previewUrl);
     }
@@ -202,6 +260,7 @@ export default function WorkspacePage({ onNavigateHome, onShowToast }) {
 
       if (requestId !== ocrRequestIdRef.current) return;
 
+      resetRecoveryState();
       setOcrResult(response);
       setEditedOcrText(response.text || '');
 
@@ -225,6 +284,191 @@ export default function WorkspacePage({ onNavigateHome, onShowToast }) {
         setProcessingAction(null);
       }
     }
+  };
+
+  // Select a low-confidence word from the immutable Raw OCR Confidence Map
+  const handleSelectUncertainWord = ({ text, confidence, lineNumber, lineText }) => {
+    const context = (lineText || ocrResult?.text || '').trim().slice(0, 1000);
+    setRecoveryTarget({
+      text: text || '',
+      context,
+      selectionRange: null,
+      confidence: typeof confidence === 'number' ? confidence : null,
+      lineNumber: lineNumber ?? null
+    });
+    setRecoveryError(null);
+    setTimeout(() => {
+      document.getElementById('ai-recovery-panel')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest'
+      });
+    }, 60);
+  };
+
+  // Select a highlighted passage from the editable transcription textarea
+  const handleSelectTextForRecovery = ({ text, selectionRange }) => {
+    const context = extractContextSnippet(
+      editedOcrText,
+      selectionRange?.start,
+      selectionRange?.end
+    );
+    setRecoveryTarget({
+      text: text || '',
+      context,
+      selectionRange: selectionRange || null,
+      confidence: null,
+      lineNumber: null
+    });
+    setRecoveryError(null);
+    setTimeout(() => {
+      document.getElementById('ai-recovery-panel')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest'
+      });
+    }, 60);
+  };
+
+  // Request unverified AI recovery hypotheses from POST /api/documents/recover-text
+  const handleRequestRecovery = async () => {
+    const selectedText = recoveryTarget.text.trim();
+    if (!selectedText || !ocrResult) return;
+
+    cancelPendingRecovery();
+    const requestId = recoveryRequestIdRef.current;
+    const abortController = new AbortController();
+    recoveryAbortRef.current = abortController;
+
+    setIsRecovering(true);
+    setRecoveryError(null);
+
+    try {
+      const hasEnhanced = Boolean(enhancedResult?.enhancedImage?.dataUrl);
+      const effectiveImageMode =
+        recoveryImageMode === 'enhanced' && !hasEnhanced
+          ? 'original'
+          : recoveryImageMode;
+
+      let imageFileOrBlob = null;
+      let sourceType;
+      if (effectiveImageMode === 'enhanced' && hasEnhanced) {
+        const res = await fetch(enhancedResult.enhancedImage.dataUrl, {
+          signal: abortController.signal
+        });
+        imageFileOrBlob = await res.blob();
+        sourceType = 'enhanced';
+      } else if (effectiveImageMode === 'original' && selectedFile) {
+        imageFileOrBlob = selectedFile;
+        sourceType = 'original';
+      }
+
+      const fallbackContext = (ocrResult.text || '').trim().slice(0, 1000);
+      const context = (recoveryTarget.context || fallbackContext).trim().slice(0, 1000);
+      const lowConfidenceWords = getLowConfidenceWords(ocrResult);
+
+      const result = await triggerTextRecovery({
+        selectedText,
+        context,
+        damageNote: recoveryDamageNote.trim(),
+        lowConfidenceWords,
+        imageFileOrBlob,
+        sourceType,
+        filename: selectedFile?.name || 'document.png',
+        signal: abortController.signal
+      });
+
+      if (requestId !== recoveryRequestIdRef.current) return;
+
+      setRecoveryResult(result);
+      setHandledSuggestionKeys(new Map());
+
+      onShowToast({
+        type: result.suggestions?.length > 0 ? 'info' : 'warning',
+        message:
+          result.suggestions?.length > 0
+            ? `Received ${result.suggestions.length} unverified AI hypothesis option(s) for review.`
+            : 'No reliable reading identified; original OCR text remains unchanged.'
+      });
+    } catch (error) {
+      if (error?.name === 'AbortError' || requestId !== recoveryRequestIdRef.current) return;
+
+      setRecoveryError({
+        message: error.message || 'AI recovery request failed.',
+        code: error.code || 'RECOVERY_ERROR',
+        status: error.status || 0,
+        setupGuide: error.setupGuide || null
+      });
+
+      onShowToast({
+        type: error.code === 'AI_NOT_CONFIGURED' ? 'warning' : 'error',
+        message: error.message || 'AI recovery request failed.'
+      });
+    } finally {
+      if (requestId === recoveryRequestIdRef.current) {
+        recoveryAbortRef.current = null;
+        setIsRecovering(false);
+      }
+    }
+  };
+
+  // Explicit user action: Accept applies ONLY to editedOcrText; ocrResult stays immutable
+  const handleAcceptSuggestion = (suggestion, key) => {
+    const outcome = applyAcceptedSuggestion({
+      originalOcrText: ocrResult?.text || '',
+      workingText: editedOcrText,
+      selectedText: recoveryResult?.selectedText || recoveryTarget.text,
+      selectionRange: recoveryTarget.selectionRange,
+      suggestion,
+      acceptedSuggestions,
+      model: recoveryResult?.model || null,
+      usedImage: Boolean(recoveryResult?.usedImage)
+    });
+
+    if (!outcome.applied) {
+      onShowToast({
+        type: 'warning',
+        message: 'Could not locate the selected snippet in the editable text. Original OCR remains intact.'
+      });
+      return;
+    }
+
+    setEditedOcrText(outcome.workingText);
+    setAcceptedSuggestions(outcome.acceptedSuggestions);
+    setHandledSuggestionKeys((prev) => {
+      const next = new Map(prev);
+      next.set(key, 'accepted');
+      return next;
+    });
+    setRecoveryTarget((prev) => ({ ...prev, selectionRange: null }));
+
+    onShowToast({
+      type: 'success',
+      message: 'AI hypothesis applied to your editable copy. Original OCR output is unchanged.'
+    });
+  };
+
+  // Explicit user action: Reject records decision without modifying original or editable text
+  const handleRejectSuggestion = (suggestion, key) => {
+    const outcome = recordRejectedSuggestion({
+      originalOcrText: ocrResult?.text || '',
+      workingText: editedOcrText,
+      selectedText: recoveryResult?.selectedText || recoveryTarget.text,
+      suggestion,
+      rejectedSuggestions,
+      model: recoveryResult?.model || null,
+      usedImage: Boolean(recoveryResult?.usedImage)
+    });
+
+    setRejectedSuggestions(outcome.rejectedSuggestions);
+    setHandledSuggestionKeys((prev) => {
+      const next = new Map(prev);
+      next.set(key, 'rejected');
+      return next;
+    });
+
+    onShowToast({
+      type: 'info',
+      message: 'Suggestion rejected. Both original OCR and editable text remain unchanged.'
+    });
   };
 
   return (
@@ -306,7 +550,51 @@ export default function WorkspacePage({ onNavigateHome, onShowToast }) {
                   onTextChange={setEditedOcrText}
                   onResetText={() => setEditedOcrText(ocrResult?.text || '')}
                   onCopyError={(message) => onShowToast({ type: 'error', message })}
+                  selectedRecoveryText={recoveryTarget.text}
+                  onSelectUncertainWord={handleSelectUncertainWord}
+                  onSelectTextForRecovery={handleSelectTextForRecovery}
                 />
+
+                {ocrResult && (
+                  <AiRecoveryPanel
+                    selectedText={recoveryTarget.text}
+                    selectedConfidence={recoveryTarget.confidence}
+                    selectedLineNumber={recoveryTarget.lineNumber}
+                    contextText={recoveryTarget.context}
+                    damageNote={recoveryDamageNote}
+                    imageMode={
+                      recoveryImageMode === 'enhanced' && !enhancedResult?.enhancedImage?.dataUrl
+                        ? 'original'
+                        : recoveryImageMode
+                    }
+                    hasEnhancedImage={Boolean(enhancedResult?.enhancedImage?.dataUrl)}
+                    isRecovering={isRecovering}
+                    recoveryError={recoveryError}
+                    recoveryResult={recoveryResult}
+                    acceptedSuggestions={acceptedSuggestions}
+                    rejectedSuggestions={rejectedSuggestions}
+                    handledSuggestionKeys={handledSuggestionKeys}
+                    onSelectedTextChange={(value) => {
+                      setRecoveryTarget((prev) => ({
+                        ...prev,
+                        text: value,
+                        selectionRange: null,
+                        confidence: null,
+                        lineNumber: null
+                      }));
+                      setRecoveryError(null);
+                    }}
+                    onDamageNoteChange={setRecoveryDamageNote}
+                    onImageModeChange={setRecoveryImageMode}
+                    onRequestRecovery={handleRequestRecovery}
+                    onAcceptSuggestion={handleAcceptSuggestion}
+                    onRejectSuggestion={handleRejectSuggestion}
+                    onDismissResult={() => {
+                      setRecoveryResult(null);
+                      setHandledSuggestionKeys(new Map());
+                    }}
+                  />
+                )}
               </div>
             )}
           </div>
