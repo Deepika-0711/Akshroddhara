@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, Compass, Sparkles, BookOpen, Layers, CheckCircle2 } from 'lucide-react';
+import { ArrowRight, Compass, Sparkles, BookOpen, Layers, CheckCircle2, ShieldCheck } from 'lucide-react';
 
 export default function HeroSection({ onOpenWorkspace, onExploreHowItWorks }) {
   return (
